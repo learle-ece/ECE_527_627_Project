@@ -29,6 +29,17 @@ Edge capacity (20 GHz), cycles per task, transmit powers, compute-energy model, 
 parameters, the 3-way slice split (30/70/20 MHz), CQI dynamics, fluid delay approximation,
 class weights. Power is fixed per class for now (power control is not yet a decision).
 
+## Local LLM controller
+Same scenario as basic 6G network simulator (LLM-ready) setup, with additional detail of how to produced w/ LLM controller.
+    python run_sim.py --scenario surge --controllers static price_rule llm --out results_local_llm
+    # scenarios: baseline | surge | tight_sla | link_degradation  (edit config.yaml for more)
+
+With `--out results_local_llm`, the simulation saves:
+
+Outputs: `results_local_llm/metrics_<scenario>.csv` (per epoch, per class) and `.png` (throughput,
+SLA violation, delay, backlog, bandwidth, energy; colour = class, line style = controller,
+dotted vertical lines = events). A summary table with before/after-event means is printed.   
+
 ## Gemini controller (netsim/llm_gemini.py)
     pip install -r requirements.txt            # includes google-genai
     export GEMINI_API_KEY=your_key             # from Google AI Studio; never commit it
