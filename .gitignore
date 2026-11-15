@@ -1,0 +1,4 @@
+.env
+results/llm_cache.jsonl
+__pycache__/
+.venv/

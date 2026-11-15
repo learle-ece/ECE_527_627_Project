@@ -1,0 +1,79 @@
+# All parameters of the simulation. Values marked (paper) follow Tong et al. 2026;
+# everything else is a modelling assumption of this project -- change and document it.
+seed: 0
+slot_ms: 1.0              # fast timescale: one slot
+slots_per_epoch: 100      # slow timescale: one epoch = 100 slots = 100 ms
+epochs: 60                # epochs per run
+bandwidth_mhz: 120        # total bandwidth (paper)
+rate_alpha: 10.0          # rate = alpha*B*log10(1+10^(CQI/10)) Mbps, B in MHz (paper)
+
+edge:
+  total_ghz: 20.0         # assumption
+  cpu_power_w_per_ghz: 5  # assumption: energy of allocated compute (linear)
+
+classes:
+  urllc:
+    n_users: 6
+    d_max_ms: 10          # delay target (paper: URLLC up to 10 ms)
+    bw_min_mhz: 1         # per-user bounds (paper: URLLC 1-5 MHz)
+    bw_max_mhz: 5
+    tx_power_w: 0.5       # assumption
+    cycles_mc_per_task: 5 # Mcycles per task; processing ms = cycles / allocated GHz
+    cqi_mean: 10
+    weight: 3.0           # default priority weight w_k
+    slice_bw_mhz: 30      # only used by the static controller (paper: 30 MHz URLLC)
+    traffic: {type: poisson, pkts_per_s: 500, pkt_mbit: 0.004}
+  embb:
+    n_users: 8
+    d_max_ms: 100         # paper: eMBB up to 100 ms
+    bw_min_mhz: 6         # paper: eMBB 6-20 MHz
+    bw_max_mhz: 20
+    tx_power_w: 1.0
+    cycles_mc_per_task: 20
+    cqi_mean: 9
+    weight: 1.0
+    slice_bw_mhz: 70
+    traffic: {type: onoff, rate_on_mbps: 100, p_on_off: 0.002, p_off_on: 0.002}
+  mmtc:
+    n_users: 6
+    d_max_ms: 1000        # delay tolerant
+    bw_min_mhz: 1
+    bw_max_mhz: 2
+    tx_power_w: 0.1
+    cycles_mc_per_task: 2
+    cqi_mean: 8
+    weight: 0.5
+    slice_bw_mhz: 20
+    traffic: {type: periodic, period_slots: 20, msg_mbit: 0.01}
+
+# Scenarios = lists of events applied at the START of the given epoch.
+# types: traffic_scale(cls, factor) | cqi_shift(cls, delta) | set_dmax(cls, value)
+scenarios:
+  baseline: {events: []}
+  surge:
+    events:
+      - {epoch: 20, type: traffic_scale, cls: embb,  factor: 2.5}
+      - {epoch: 20, type: traffic_scale, cls: urllc, factor: 3.0}
+      - {epoch: 40, type: traffic_scale, cls: embb,  factor: 1.0}
+      - {epoch: 40, type: traffic_scale, cls: urllc, factor: 1.0}
+  tight_sla:
+    events:
+      - {epoch: 20, type: set_dmax, cls: urllc, value: 4}
+  link_degradation:
+    events:
+      - {epoch: 20, type: cqi_shift, cls: urllc, delta: -8}
+      - {epoch: 20, type: cqi_shift, cls: embb,  delta: -5}
+      - {epoch: 40, type: cqi_shift, cls: urllc, delta: 0}
+      - {epoch: 40, type: cqi_shift, cls: embb,  delta: 0}
+
+# Gemini controller (python run_sim.py --controllers gemini). Key comes from env var GEMINI_API_KEY.
+llm:
+  model: gemini-2.5-flash     # CHECK the current model IDs in Google AI Studio; this is configurable
+  temperature: 0.0            # set to null if the chosen model recommends its default temperature
+  seed: null
+  call_every_n_epochs: 1      # raise to save quota (slower control loop)
+  min_interval_s: 6.0         # min seconds between calls (free-tier requests-per-minute limits)
+  max_retries: 3
+  use_memory: true            # set false for the memory ablation
+  memory_size: 6
+  cache_path: results/llm_cache.jsonl   # replay identical prompts without calling the API
