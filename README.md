@@ -29,8 +29,9 @@ Edge capacity (20 GHz), cycles per task, transmit powers, compute-energy model, 
 parameters, the 3-way slice split (30/70/20 MHz), CQI dynamics, fluid delay approximation,
 class weights. Power is fixed per class for now (power control is not yet a decision).
 
-## Local LLM controller
+## Local LLM controller (run_sim.py)
 Same scenario as basic 6G network simulator (LLM-ready) setup, with additional detail of how to produced w/ LLM controller.
+
     python run_sim.py --scenario surge --controllers static price_rule llm --out results_local_llm
     # scenarios: baseline | surge | tight_sla | link_degradation  (edit config.yaml for more)
 
