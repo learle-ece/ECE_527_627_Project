@@ -1,0 +1,58 @@
+# 6G network simulator (LLM-ready)
+
+One base station + one edge server, 3 service classes (URLLC / eMBB / mMTC), two timescales.
+
+    pip install -r requirements.txt
+    python run_sim.py --scenario surge --controllers static price_rule --out results
+    # scenarios: baseline | surge | tight_sla | link_degradation  (edit config.yaml for more)
+
+Outputs: `results/metrics_<scenario>.csv` (per epoch, per class) and `.png` (throughput,
+SLA violation, delay, backlog, bandwidth, energy; colour = class, line style = controller,
+dotted vertical lines = events). A summary table with before/after-event means is printed.
+
+## Model (what is simulated)
+- **Fast timescale (1 ms slot):** bandwidth goes only to *backlogged, admitted* users.
+  `static` = fixed slices split equally; `price` = max sum w_k ln B_i s.t. sum B_i <= B and
+  per-user bounds, solved by bisection on the price lambda (B_i = clip(w_k / lambda)).
+- **Slow timescale (100-slot epoch):** controller action = admission, compute share per class,
+  class weights, allocation mode, optional bandwidth bounds. Cost of changing them = `reconfig_cost`.
+- **Rate:** alpha * B * log10(1 + 10^(CQI/10)) Mbps, alpha = 10 (reference paper). CQI follows a
+  mean-reverting random walk per user (mean per class, shifted by events).
+- **Traffic:** URLLC Poisson packets, eMBB on/off bursts, mMTC periodic messages.
+- **Delay (fluid approximation):** (backlog incl. new arrival) / rate + processing time.
+  Processing ms = task Mcycles / allocated GHz per user. URLLC violation = delay > d_max
+  (packet-weighted). eMBB/mMTC use their own d_max (100 ms / 1000 ms).
+- **Energy:** transmit (power x airtime fraction) + compute (W per allocated GHz).
+
+## Assumptions that are NOT from the paper or lectures (document or change them)
+Edge capacity (20 GHz), cycles per task, transmit powers, compute-energy model, traffic
+parameters, the 3-way slice split (30/70/20 MHz), CQI dynamics, fluid delay approximation,
+class weights. Power is fixed per class for now (power control is not yet a decision).
+
+## Local LLM (Ollama) controller (netsim/llm_ollama.py + llm_base.py)
+    1. Install Ollama (ollama.com), start it, then:  ollama pull qwen3:8b
+    2. python test_ollama.py                     # JSON validity + latency, thinking off vs on
+    3. python run_sim.py --scenario tight_sla --controllers static price_rule ollama
+Memory/validation/cache/fallback logic lives in `netsim/llm_base.py`; settings in the `ollama:` block of
+config.yaml (`think`, `use_memory`, `call_every_n_epochs`, model tag, ...). It asks Ollama for JSON that matches
+a schema and also extracts JSON from replies wrapped in prose / <think> blocks. Reports show counters
+(calls, errors, invalid, fallbacks, tokens_out): if `fallbacks` is high the model is NOT deciding.
+Memory ablation: set `ollama.use_memory: false`. Thinking ablation: `ollama.think: true/false`.
+Tested against a mock Ollama server only (good, wrapped-JSON, prose, wrong model, server down); not yet
+against a real Ollama install.
+
+## DRL baseline (PPO via Stable-Baselines3)
+    python train_drl.py --train-scenarios baseline --name ppo_baseline        # ~8 min for 30k steps (1 CPU)
+    python train_drl.py --train-scenarios tight_sla --name ppo_tight          # 'retrained' DRL
+    python run_sim.py --scenario tight_sla --controllers static price_rule drl:models/ppo_baseline.zip drl:models/ppo_tight.zip
+`netsim/gym_env.py` wraps the simulator (1 Gym step = 1 epoch, 30-dim observation, 6-dim continuous action =
+class weights + compute shares, same slow-timescale action as the LLM). `netsim/reward.py` defines the utility
+(served fraction - SLA penalty - energy - reconfiguration); the same utility is logged for every controller.
+Learning curve (utility per episode) is saved to `models/<name>_learning.png`.
+Caveat: a policy trained only on `baseline` never needs to move compute to URLLC, so failing on `tight_sla`
+is expected; for a fair comparison also train on a varied distribution (several scenarios) or retrain on the change.
+
+## Known limits
+Single seed per run by default (use `--seed`, average several for results). The
+`link_degradation` scenario mainly hurts eMBB, not URLLC, with the current numbers; retune
+`config.yaml` to get the stress you want. Reward weights are assumptions; PPO uses one seed unless you rerun with --seed.
