@@ -1,4 +1,39 @@
-.env
-results/llm_cache.jsonl
+# Python
 __pycache__/
+*.py[cod]
+*.egg-info/
 .venv/
+venv/
+.python-version
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Secrets (old Gemini key file, any local env)
+.env
+*.key
+
+# Run outputs (regenerate with run_sim.py)
+results/
+results_*/
+*.log
+
+# LLM reply caches and per-epoch logs (large, machine-specific)
+llm_cache*.jsonl
+llm_log*.jsonl
+
+# Training artifacts: keep the trained .zip models, drop the rest
+models/*.monitor.csv
+models/*_monitor*.csv
+runs/
+tensorboard/
+*.pt
+*.pth
+
+# Temporary files
+*.tmp
+*.bak

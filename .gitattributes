@@ -1,2 +1,27 @@
-# Auto detect text files and perform LF normalization
+# Normalize line endings (Windows + Linux teammates)
 * text=auto
+
+# Always LF for code and configs so diffs stay clean on every machine
+*.py   text eol=lf
+*.yaml text eol=lf
+*.yml  text eol=lf
+*.md   text eol=lf
+*.txt  text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+.gitignore     text eol=lf
+.gitattributes text eol=lf
+
+# CSV results: treat as text but do not auto-convert line endings
+*.csv  text eol=lf
+
+# Binary files: never diff or convert
+*.zip  binary
+*.png  binary
+*.jpg  binary
+*.pdf  binary
+*.pptx binary
+
+# Show clean language stats on GitHub
+*.csv  linguist-generated
+results/**  linguist-generated
