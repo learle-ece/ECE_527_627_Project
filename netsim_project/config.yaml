@@ -1,6 +1,6 @@
 # All parameters of the simulation. Values marked (paper) follow Tong et al. 2026;
 # everything else is a modelling assumption of this project -- change and document it.
-seed: 1000
+seed: 0
 slot_ms: 1.0              # fast timescale: one slot
 slots_per_epoch: 100      # slow timescale: one epoch = 100 slots = 100 ms
 epochs: 60                # epochs per run
@@ -58,7 +58,7 @@ scenarios:
       - {epoch: 40, type: traffic_scale, cls: urllc, factor: 1.0}
   tight_sla:
     events:
-      - {epoch: 20 , type: set_dmax, cls: urllc, value: 4}
+      - {epoch: 20, type: set_dmax, cls: urllc, value: 4}
   link_degradation:
     events:
       - {epoch: 20, type: cqi_shift, cls: urllc, delta: -8}
@@ -103,6 +103,8 @@ ollama:
   use_memory: true        # set false for the memory ablation
   memory_size: 6
   cache_path: results/llm_cache_ollama.jsonl
+  safety_admission: true       # guard: never reject a healthy class; re-admit after N healthy epochs
+  safety_healthy_epochs: 3
   sla_hints: true         # ablation: add per-class SLA status (ok/VIOLATED) to the prompt
   knowledge_table: true   # ablation: add the compute-share -> processing-time table to the system prompt
   verbose: true           # print one line per epoch: source (model/cache/held/fallback), latency, settings

@@ -26,6 +26,8 @@ You choose, once per epoch:
   compute per admitted user.
 - mode: "price" (weighted allocation, default) or "static" (fixed slices).
 - note: one short sentence on what you learned from the history (stored in memory).
+Prefer giving URLLC more compute/weight over rejecting eMBB/mMTC users: reject only a class that is itself
+violating its delay target, and re-admit as soon as it is healthy again.
 Use the history of past settings and outcomes. Prefer small changes unless the SLA is violated."""
 
 
@@ -48,12 +50,15 @@ class BaseLLMController(Controller):
         self.fallback = PriceRuleController(env)
         self.memory, self.pending, self.last_action = [], None, None
         self.last_call_t = 0.0
-        self.stats = dict(calls=0, cache_hits=0, errors=0, invalid=0, fallbacks=0, last_error="")
+        self.stats = dict(calls=0, cache_hits=0, errors=0, invalid=0, fallbacks=0, overrides=0, last_error="")
         self.disabled = False        # set True after a permanent error (bad key / model name)
         self.cache = self._load_cache()
         self.sla_hints = bool(c.get("sla_hints", True))              # ablation switch: SLA status lines in prompt
         self.knowledge = bool(c.get("knowledge_table", True))        # ablation switch: compute-sizing table
         self.system = SYSTEM + (self._knowledge() if self.knowledge else "")
+        self.safety_admission = bool(c.get("safety_admission", True))   # ablation switch: admission guard
+        self.safe_n = int(c.get("safety_healthy_epochs", 3))
+        self.healthy = np.zeros(env.K, int)
         self.verbose = bool(c.get("verbose", False))
         self.log_path = c.get("log_path")
         if self.log_path:
@@ -156,6 +161,31 @@ class BaseLLMController(Controller):
             s = s / s.sum()
         return dict(mode=mode, weights=w, compute_share=s, admit_frac=a, note=str(d.get("note", ""))[:200])
 
+    # ---------------------------------------------------------- safety guard
+    def _guard_admission(self, action, obs):
+        """Admission safety rules applied on top of the LLM's answer (counted in stats['overrides']):
+        1) never lower admission of a class that is healthy (no violations, everything served);
+        2) after safety_healthy_epochs healthy epochs in a row, step admission back up by 0.2."""
+        last = obs["last"]
+        if not self.safety_admission or not last:
+            return action
+        prev = np.asarray((self.last_action or {}).get("admit_frac", np.ones(self.env.K)), float)
+        req = np.asarray(action.get("admit_frac", np.ones(self.env.K)), float).copy()
+        new = req.copy()
+        for k in range(1, self.env.K):
+            m = last[self.env.names[k]]
+            healthy = m["violation_rate"] < 0.05 and m["served_ratio"] >= 0.99
+            self.healthy[k] = self.healthy[k] + 1 if healthy else 0
+            if healthy and new[k] < prev[k]:
+                new[k] = prev[k]
+            if self.healthy[k] >= self.safe_n and new[k] < 1.0:
+                new[k] = min(1.0, max(new[k], prev[k] + 0.2))
+        if not np.allclose(new, req):
+            self.stats["overrides"] += 1
+            action = dict(action, admit_frac=new,
+                          note=(action.get("note", "") + " [admission guard]")[:200])
+        return action
+
     # ------------------------------------------------------------- main loop
     def _reflect(self, obs):
         """Write the outcome of the previous action into memory (after-action reflection)."""
@@ -213,6 +243,7 @@ class BaseLLMController(Controller):
             action = self.fallback.act(obs)
             action.setdefault("note", "fallback")
             source = "fallback"
+        action = self._guard_admission(action, obs)
         self.pending = dict(epoch=obs["epoch"], w=np.round(action["weights"], 2).tolist(),
                             s=np.round(action["compute_share"], 2).tolist(),
                             a=np.round(action.get("admit_frac", np.ones(self.env.K)), 2).tolist(),

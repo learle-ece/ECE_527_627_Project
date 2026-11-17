@@ -69,3 +69,9 @@ Single seed per run by default (use `--seed`, average several for results). The
   3K-1 actions (weights, compute shares, admit fractions for non-URLLC classes).
 - Reward: new `w_reject` term (0.5 x mean rejected-user fraction). **Old PPO models are incompatible - retrain:**
   `python train_drl.py --name ppo_baseline` and `--train-scenarios surge tight_sla link_degradation --name ppo_all`.
+
+## Admission safety guard (LLM)
+`netsim/llm_base.py::_guard_admission` runs after validation: it never lowers admission of a class that is healthy
+(violation < 5% and served ratio >= 99%) and re-admits (+0.2/epoch) after `safety_healthy_epochs` healthy epochs.
+Each correction increments `stats["overrides"]`. Switch off with `ollama.safety_admission: false` for the ablation.
+The system prompt also now says to prefer giving URLLC compute over rejecting eMBB/mMTC users.
