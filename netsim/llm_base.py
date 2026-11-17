@@ -59,6 +59,9 @@ class BaseLLMController(Controller):
         self.safety_admission = bool(c.get("safety_admission", True))   # ablation switch: admission guard
         self.safe_n = int(c.get("safety_healthy_epochs", 3))
         self.healthy = np.zeros(env.K, int)
+        self.safety_compute = bool(c.get("safety_compute", True))      # ablation switch: URLLC compute floor
+        self.u_viol = 0
+        self.floor_on = False
         self.verbose = bool(c.get("verbose", False))
         self.log_path = c.get("log_path")
         if self.log_path:
@@ -117,6 +120,10 @@ class BaseLLMController(Controller):
             out.append(f"- {n}: delay {m['mean_delay_ms']:.1f} ms vs target {m['d_max_ms']:.0f} ms, "
                        f"violation rate {m['violation_rate']:.1%}, processing {m['proc_ms']:.1f} ms -> "
                        f"{'VIOLATED' if bad else 'ok'}")
+            if k == 0 and bad and m["proc_ms"] >= 0.8 * m["d_max_ms"]:
+                out.append(f"  -> urllc processing time alone ({m['proc_ms']:.1f} ms) is at/above the target "
+                           f"({m['d_max_ms']:.0f} ms): bandwidth weights cannot fix this, raise the urllc compute_share "
+                           f"(see the reference table). Rejecting eMBB users does not help unless it frees compute.")
         return "\n".join(out)
 
     def _prompt(self, obs):
@@ -167,12 +174,12 @@ class BaseLLMController(Controller):
         1) never lower admission of a class that is healthy (no violations, everything served);
         2) after safety_healthy_epochs healthy epochs in a row, step admission back up by 0.2."""
         last = obs["last"]
-        if not self.safety_admission or not last:
+        if not (self.safety_admission or self.safety_compute) or not last:
             return action
         prev = np.asarray((self.last_action or {}).get("admit_frac", np.ones(self.env.K)), float)
         req = np.asarray(action.get("admit_frac", np.ones(self.env.K)), float).copy()
         new = req.copy()
-        for k in range(1, self.env.K):
+        for k in range(1, self.env.K if self.safety_admission else 1):
             m = last[self.env.names[k]]
             healthy = m["violation_rate"] < 0.05 and m["served_ratio"] >= 0.99
             self.healthy[k] = self.healthy[k] + 1 if healthy else 0
@@ -180,10 +187,28 @@ class BaseLLMController(Controller):
                 new[k] = prev[k]
             if self.healthy[k] >= self.safe_n and new[k] < 1.0:
                 new[k] = min(1.0, max(new[k], prev[k] + 0.2))
+        notes = []
         if not np.allclose(new, req):
+            notes.append("guard kept embb/mmtc admission because that class is healthy")
+        share = np.asarray(action["compute_share"], float).copy()
+        # compute floor: once URLLC has been violated N epochs in a row because of its processing time, keep a
+        # minimum URLLC compute share (recomputed from the CURRENT delay target, so it relaxes when the target does)
+        u = last[self.env.names[0]]
+        self.u_viol = self.u_viol + 1 if u["violation_rate"] > 0.01 else 0
+        if self.safety_compute and self.u_viol >= self.safe_n and u["proc_ms"] >= 0.8 * u["d_max_ms"]:
+            self.floor_on = True
+        if self.safety_compute and self.floor_on:
+            need = min(float(self.env.cycles[self.env.idx[0][0]]) * len(self.env.idx[0])
+                       / (0.8 * u["d_max_ms"] * self.env.edge_ghz), 0.8)
+            if share[0] < need - 1e-9:
+                rest = share[1:].sum()
+                share[0] = need
+                share[1:] = share[1:] * (1 - need) / rest if rest > 0 else (1 - need) / (self.env.K - 1)
+                notes.append(f"guard raised urllc compute_share to {need:.2f} (processing time exceeded target)")
+        if notes:
             self.stats["overrides"] += 1
-            action = dict(action, admit_frac=new,
-                          note=(action.get("note", "") + " [admission guard]")[:200])
+            action = dict(action, admit_frac=new, compute_share=share,
+                          note=(action.get("note", "") + " [" + "; ".join(notes) + "]")[:300])
         return action
 
     # ------------------------------------------------------------- main loop

@@ -1,5 +1,0 @@
-numpy>=1.24
-pyyaml>=6.0
-matplotlib>=3.7
-stable-baselines3>=2.9
-gymnasium>=1.0
