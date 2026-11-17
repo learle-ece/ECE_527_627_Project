@@ -89,10 +89,10 @@ class OllamaController(BaseLLMController):
         K = self.env.K
         arr = {"type": "array", "items": {"type": "number"}, "minItems": K, "maxItems": K}
         return {"type": "object",
-                "properties": {"weights": arr, "compute_share": arr,
+                "properties": {"weights": arr, "compute_share": arr, "admit_frac": arr,
                                "mode": {"type": "string", "enum": ["price", "static"]},
                                "note": {"type": "string"}},
-                "required": ["weights", "compute_share", "mode", "note"]}
+                "required": ["weights", "compute_share", "admit_frac", "mode", "note"]}
 
     def _key(self, prompt):
         return super()._key(f"think={self.think}|{prompt}")
@@ -104,7 +104,7 @@ class OllamaController(BaseLLMController):
             opts["seed"] = self.seed
         payload = {"model": self.model, "stream": False, "format": self._schema(),
                    "think": self.think, "options": opts, "keep_alive": self.keep_alive,
-                   "messages": [{"role": "system", "content": SYSTEM},
+                   "messages": [{"role": "system", "content": self.system},
                                 {"role": "user", "content": prompt}]}
         resp = self._http("/api/chat", payload)
         self.stats["tokens_out"] = self.stats.get("tokens_out", 0) + int(resp.get("eval_count", 0) or 0)

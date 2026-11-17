@@ -4,7 +4,7 @@ import numpy as np
 import gymnasium as gym
 from gymnasium import spaces
 from .env import NetworkEnv
-from .drl_common import obs_vector, obs_dim, vec_to_action
+from .drl_common import obs_vector, obs_dim, vec_to_action, act_dim
 from .reward import utility
 
 
@@ -14,10 +14,10 @@ class SlicingGymEnv(gym.Env):
         self.cfg, self.scenarios, self.base_seed = cfg, list(scenarios), seed
         self.sim = NetworkEnv(cfg, self.scenarios[0])
         self.observation_space = spaces.Box(-10.0, 10.0, (obs_dim(self.sim),), np.float32)
-        self.action_space = spaces.Box(-1.0, 1.0, (2 * self.sim.K,), np.float32)
+        self.action_space = spaces.Box(-1.0, 1.0, (act_dim(self.sim),), np.float32)
         self.episode = 0
         self.rng = np.random.default_rng(seed)
-        self.prev_vec = np.zeros(2 * self.sim.K, np.float32)
+        self.prev_vec = np.zeros(act_dim(self.sim), np.float32)
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -25,7 +25,7 @@ class SlicingGymEnv(gym.Env):
         self.sim.events = self.cfg["scenarios"][sc]["events"]
         self.sim.reset(self.base_seed * 100003 + self.episode)      # new randomness every episode
         self.episode += 1
-        self.t, self.prev_vec = 0, np.zeros(2 * self.sim.K, np.float32)
+        self.t, self.prev_vec = 0, np.zeros(act_dim(self.sim), np.float32)
         return obs_vector(self.sim, None, self.prev_vec), {}
 
     def step(self, action):

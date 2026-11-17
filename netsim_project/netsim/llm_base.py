@@ -1,7 +1,7 @@
 """Shared logic for LLM-driven slow-timescale controllers (memory + reflection + safety layer + cache).
 
 Subclasses only implement _call_model(prompt) -> reply text (see llm_ollama.py).
-The LLM only sets slow-timescale parameters (class weights, compute shares, allocation mode).
+The LLM only sets slow-timescale parameters (class weights, compute shares, admission fractions, allocation mode).
 Per-slot bandwidth is still computed by the price-based allocator in the environment.
 """
 import hashlib, json, os, time
@@ -19,6 +19,11 @@ You choose, once per epoch:
 - weights: priority weight per class (higher = more bandwidth under contention), each in [0.1, 20].
 - compute_share: fraction of edge compute per class; non-negative, sum <= 1. URLLC processing time
   in ms = task Mcycles / allocated GHz per user, and it counts toward the URLLC delay.
+- admit_frac: fraction of users admitted per class, each in [0, 1] (order urllc, embb, mmtc). URLLC is
+  always admitted (1.0). Admission control: if the edge/radio is overloaded and cannot serve everyone
+  within their delay target, admit fewer eMBB/mMTC users (rejected users get no service, which is
+  counted as a cost), and raise admission again when load drops. Fewer admitted users also means more
+  compute per admitted user.
 - mode: "price" (weighted allocation, default) or "static" (fixed slices).
 - note: one short sentence on what you learned from the history (stored in memory).
 Use the history of past settings and outcomes. Prefer small changes unless the SLA is violated."""
@@ -46,6 +51,16 @@ class BaseLLMController(Controller):
         self.stats = dict(calls=0, cache_hits=0, errors=0, invalid=0, fallbacks=0, last_error="")
         self.disabled = False        # set True after a permanent error (bad key / model name)
         self.cache = self._load_cache()
+        self.sla_hints = bool(c.get("sla_hints", True))              # ablation switch: SLA status lines in prompt
+        self.knowledge = bool(c.get("knowledge_table", True))        # ablation switch: compute-sizing table
+        self.system = SYSTEM + (self._knowledge() if self.knowledge else "")
+        self.verbose = bool(c.get("verbose", False))
+        self.log_path = c.get("log_path")
+        if self.log_path:
+            os.makedirs(os.path.dirname(self.log_path) or ".", exist_ok=True)
+            open(self.log_path, "w").close()                      # fresh log for this run
+        print(f"[{self.name}] model={self.model}  cache: {len(self.cache)} replies loaded from "
+              f"{os.path.abspath(self.cache_path) if self.cache_path else 'nowhere (cache off)'}")
         self._startup_check()
 
     def _startup_check(self):
@@ -77,11 +92,35 @@ class BaseLLMController(Controller):
                 f.write(json.dumps({"key": key, "text": text}) + "\n")
 
     # ---------------------------------------------------------------- prompt
+    def _knowledge(self):
+        """Domain knowledge (like the paper's knowledge base): processing time vs compute share."""
+        env, lines = self.env, ["", "Reference (processing time per task = Mcycles / (share * edge GHz / users in class)):"]
+        for k, n in enumerate(env.names):
+            cyc, users = float(env.cycles[env.idx[k][0]]), len(env.idx[k])
+            row = ", ".join(f"share {sh:.2f} -> {cyc / (sh * env.edge_ghz / users):.1f} ms" for sh in (0.1, 0.2, 0.33, 0.5, 0.7))
+            lines.append(f"- {n} ({cyc:.0f} Mcycles, {users} users): {row}")
+        return "\n".join(lines)
+
+    def _sla_status(self, obs):
+        last = obs["last"]
+        if not last:
+            return None
+        out = ["SLA status for the last epoch:"]
+        for k, n in enumerate(self.env.names):
+            m = last[n]
+            bad = m["mean_delay_ms"] > m["d_max_ms"] or (k == 0 and m["violation_rate"] > 0.01)
+            out.append(f"- {n}: delay {m['mean_delay_ms']:.1f} ms vs target {m['d_max_ms']:.0f} ms, "
+                       f"violation rate {m['violation_rate']:.1%}, processing {m['proc_ms']:.1f} ms -> "
+                       f"{'VIOLATED' if bad else 'ok'}")
+        return "\n".join(out)
+
     def _prompt(self, obs):
         cur = self.last_action or self._default_action()
-        lines = [describe(obs),
+        status = self._sla_status(obs) if self.sla_hints else None
+        lines = [describe(obs)] + ([status] if status else []) + [
                  f"Current settings: weights={np.round(cur['weights'], 2).tolist()}, "
-                 f"compute_share={np.round(cur['compute_share'], 2).tolist()}, mode={cur['mode']}"]
+                 f"compute_share={np.round(cur['compute_share'], 2).tolist()}, "
+                 f"admit_frac={np.round(cur['admit_frac'], 2).tolist()}, mode={cur['mode']}"]
         if self.use_memory and self.memory:
             lines.append("History (oldest first):")
             lines += [f"- {m}" for m in self.memory[-self.mem_size:]]
@@ -90,7 +129,7 @@ class BaseLLMController(Controller):
 
     def _default_action(self):
         return dict(mode="price", weights=self.env.default_weights.copy(),
-                    compute_share=np.ones(self.env.K) / self.env.K)
+                    compute_share=np.ones(self.env.K) / self.env.K, admit_frac=np.ones(self.env.K))
 
     # ------------------------------------------------------------ validation
     def _validate(self, text):
@@ -105,13 +144,17 @@ class BaseLLMController(Controller):
             mode = d.get("mode", "price")
             if mode not in ("price", "static"):
                 return None
+            a = np.asarray(d.get("admit_frac", np.ones(self.env.K)), float)   # optional: default admit all
+            if a.shape != (self.env.K,) or not np.isfinite(a).all():
+                return None
         except Exception:
             return None
+        a = np.clip(a, 0.0, 1.0); a[0] = 1.0           # URLLC is never rejected
         w = np.clip(w, 0.1, 20.0)                      # safety layer (guardrails)
         s = np.clip(s, 0.05, 1.0)                      # never starve a class completely
         if s.sum() > 1:
             s = s / s.sum()
-        return dict(mode=mode, weights=w, compute_share=s, note=str(d.get("note", ""))[:200])
+        return dict(mode=mode, weights=w, compute_share=s, admit_frac=a, note=str(d.get("note", ""))[:200])
 
     # ------------------------------------------------------------- main loop
     def _reflect(self, obs):
@@ -120,19 +163,23 @@ class BaseLLMController(Controller):
             return
         u = obs["last"][self.env.names[0]]; e = obs["last"][self.env.names[1]]
         self.memory.append(f"epoch {self.pending['epoch']}: set weights={self.pending['w']} "
-                           f"compute={self.pending['s']} -> urllc viol={u['violation_rate']:.3f} "
+                           f"compute={self.pending['s']} admit={self.pending['a']} -> urllc viol={u['violation_rate']:.3f} "
                            f"(target {u['d_max_ms']:.0f} ms, proc {u['proc_ms']:.1f} ms), "
-                           f"embb served_ratio={e['served_ratio']:.2f}; note: {self.pending['note']}")
+                           f"embb served_ratio={e['served_ratio']:.2f} embb viol={e['violation_rate']:.2f}; note: {self.pending['note']}")
 
     def act(self, obs):
         self._reflect(obs)
+        t0 = time.perf_counter()
         if self.last_action is not None and obs["epoch"] % self.call_every != 0:
+            self._log(obs, "held", None, None, self.last_action, t0)
             return self.last_action
+        source = "model"
         prompt = self._prompt(obs)
         key = self._key(prompt)
         text = self.cache.get(key)
         if text is not None:
             self.stats["cache_hits"] += 1
+            source = "cache"
         else:
             for attempt in range(self.max_retries):
                 if self.disabled:
@@ -165,8 +212,25 @@ class BaseLLMController(Controller):
             self.stats["fallbacks"] += (text is not None)
             action = self.fallback.act(obs)
             action.setdefault("note", "fallback")
+            source = "fallback"
         self.pending = dict(epoch=obs["epoch"], w=np.round(action["weights"], 2).tolist(),
                             s=np.round(action["compute_share"], 2).tolist(),
+                            a=np.round(action.get("admit_frac", np.ones(self.env.K)), 2).tolist(),
                             note=action.get("note", ""))
         self.last_action = action
+        self._log(obs, source, prompt, text, action, t0)
         return action
+
+    def _log(self, obs, source, prompt, reply, action, t0):
+        """Per-epoch record: where the decision came from, what the model said, what was applied."""
+        ms = (time.perf_counter() - t0) * 1000
+        w = np.round(np.asarray(action["weights"], float), 2).tolist()
+        sh = np.round(np.asarray(action["compute_share"], float), 2).tolist()
+        if self.verbose:
+            print(f"[{self.name}] epoch {obs['epoch']:3d} {source:8s} {ms:9.1f} ms  weights={w} "
+                  f"compute={sh} admit={np.round(action.get('admit_frac', np.ones(self.env.K)), 2).tolist()} mode={action.get('mode')}  note: {str(action.get('note', ''))[:80]}")
+        if self.log_path:
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(dict(epoch=obs["epoch"], source=source, ms=round(ms, 2), weights=w,
+                                        compute_share=sh, admit_frac=np.round(np.asarray(action.get("admit_frac", np.ones(self.env.K)), float), 2).tolist(), mode=action.get("mode"), note=action.get("note", ""),
+                                        prompt=prompt, reply=reply)) + "\n")

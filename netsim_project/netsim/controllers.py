@@ -2,7 +2,7 @@
 
 Action keys (all optional, sanitized by the environment):
   mode:          "price" (water-filling by weights) or "static" (fixed slices)
-  admit:         array(N) of 0/1
+  admit_frac:    array(K), fraction of users admitted per class (URLLC always 1.0)
   compute_share: array(K), fraction of edge compute per class (sum <= 1)
   weights:       array(K), class priority weights for the price allocator
   bw_bounds:     {"urllc": {"min": .., "max": ..}, ...}  per-user MHz bounds
@@ -38,6 +38,8 @@ class PriceRuleController(Controller):
     def __init__(self, env, eps=0.01):
         super().__init__(env)
         self.eps = eps
+        self.admission = bool(env.cfg.get("rule_admission", True))
+        self.admit = np.ones(env.K)
         self.w = env.default_weights.copy()
         self.share = np.array([0.4, 0.4, 0.2])[: env.K]
 
@@ -53,7 +55,15 @@ class PriceRuleController(Controller):
                 self.share[0] = max(self.share[0] - 0.02, 0.4)
             rest = 1 - self.share[0]
             self.share[1:] = rest * np.array([0.8, 0.2])[: self.env.K - 1]
-        return dict(mode="price", weights=self.w.copy(), compute_share=self.share.copy())
+            if self.admission:      # reject eMBB/mMTC users when they cannot be served in time, restore when healthy
+                for k in range(1, self.env.K):
+                    m = last[self.env.names[k]]
+                    if m["violation_rate"] > 0.5 or m["served_ratio"] < 0.9:
+                        self.admit[k] = max(self.admit[k] - 0.1, 0.3)
+                    elif m["violation_rate"] < 0.05 and m["served_ratio"] >= 0.99:
+                        self.admit[k] = min(self.admit[k] + 0.1, 1.0)
+        return dict(mode="price", weights=self.w.copy(), compute_share=self.share.copy(),
+                    admit_frac=self.admit.copy())
 
 
 class DRLController(Controller):
@@ -66,7 +76,8 @@ class DRLController(Controller):
         from .drl_common import obs_vector, vec_to_action
         self._ov, self._va = obs_vector, vec_to_action
         self.model = PPO.load(model_path, device="cpu")
-        self.prev = np.zeros(2 * env.K, np.float32)
+        from .drl_common import act_dim
+        self.prev = np.zeros(act_dim(env), np.float32)
 
     def act(self, obs):
         o = self._ov(self.env, obs["last"], self.prev)

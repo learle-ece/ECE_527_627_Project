@@ -37,6 +37,7 @@ Memory/validation/cache/fallback logic lives in `netsim/llm_base.py`; settings i
 config.yaml (`think`, `use_memory`, `call_every_n_epochs`, model tag, ...). It asks Ollama for JSON that matches
 a schema and also extracts JSON from replies wrapped in prose / <think> blocks. Reports show counters
 (calls, errors, invalid, fallbacks, tokens_out): if `fallbacks` is high the model is NOT deciding.
+Prompt ablations: `ollama.use_memory`, `ollama.sla_hints` (per-class ok/VIOLATED lines), `ollama.knowledge_table` (compute-share -> processing-time table). Debug: `verbose`, `log_path`, `--no-cache`.
 Memory ablation: set `ollama.use_memory: false`. Thinking ablation: `ollama.think: true/false`.
 Tested against a mock Ollama server only (good, wrapped-JSON, prose, wrong model, server down); not yet
 against a real Ollama install.
@@ -47,7 +48,7 @@ against a real Ollama install.
     python run_sim.py --scenario tight_sla --controllers static price_rule drl:models/ppo_baseline.zip drl:models/ppo_tight.zip
 `netsim/gym_env.py` wraps the simulator (1 Gym step = 1 epoch, 30-dim observation, 6-dim continuous action =
 class weights + compute shares, same slow-timescale action as the LLM). `netsim/reward.py` defines the utility
-(served fraction - SLA penalty - energy - reconfiguration); the same utility is logged for every controller.
+(served fraction - URLLC SLA penalty - eMBB/mMTC violation penalty - energy - reconfiguration); the same utility is logged for every controller.
 Learning curve (utility per episode) is saved to `models/<name>_learning.png`.
 Caveat: a policy trained only on `baseline` never needs to move compute to URLLC, so failing on `tight_sla`
 is expected; for a fair comparison also train on a varied distribution (several scenarios) or retrain on the change.
@@ -56,3 +57,15 @@ is expected; for a fair comparison also train on a varied distribution (several 
 Single seed per run by default (use `--seed`, average several for results). The
 `link_degradation` scenario mainly hurts eMBB, not URLLC, with the current numbers; retune
 `config.yaml` to get the stress you want. Reward weights are assumptions; PPO uses one seed unless you rerun with --seed.
+
+**Reward changed (v2):** utility now also penalizes eMBB/mMTC delay-target violations (`reward.w_viol_other`). Earlier utilities and DRL models (trained with the old reward) are not comparable: retrain the PPO models and rerun all controllers.
+
+
+## Admission control (third slow-timescale decision)
+- Action key `admit_frac` (per class, 0-1). URLLC is always admitted (forced in `env._sanitize`, so no controller can break it).
+  The first round(frac*n) users of a class are admitted; rejected users get no service and their queues are dropped.
+- `price_rule` baseline rejects eMBB/mMTC users in steps of 0.1 (floor 0.3) when violation > 50% or served ratio < 90%,
+  and restores them when healthy (`rule_admission` in config.yaml). The LLM outputs `admit_frac` in its JSON; PPO has
+  3K-1 actions (weights, compute shares, admit fractions for non-URLLC classes).
+- Reward: new `w_reject` term (0.5 x mean rejected-user fraction). **Old PPO models are incompatible - retrain:**
+  `python train_drl.py --name ppo_baseline` and `--train-scenarios surge tight_sla link_degradation --name ppo_all`.

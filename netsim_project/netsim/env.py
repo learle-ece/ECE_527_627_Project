@@ -116,8 +116,15 @@ class NetworkEnv:
     def _sanitize(self, action):
         """Clamp whatever the controller (or an LLM later) returns into a feasible action."""
         a = dict(action or {})
-        admit = np.asarray(a.get("admit", np.ones(self.N)), float)
-        admit = (admit > 0.5) if admit.shape == (self.N,) else np.ones(self.N, bool)
+        # admission: per-class fraction of users admitted (first round(frac*n) users of the class).
+        # The first class (URLLC) is never rejected - safety rule enforced here, whatever the controller says.
+        frac = np.asarray(a.get("admit_frac", np.ones(self.K)), float)
+        frac = np.clip(np.nan_to_num(frac, nan=1.0), 0, 1) if frac.shape == (self.K,) else np.ones(self.K)
+        frac[0] = 1.0
+        admit = np.zeros(self.N, bool)
+        for k in range(self.K):
+            n = len(self.idx[k])
+            admit[self.idx[k][: int(round(frac[k] * n))]] = True
         share = np.asarray(a.get("compute_share", np.ones(self.K) / self.K), float)
         share = np.clip(share if share.shape == (self.K,) else np.ones(self.K) / self.K, 0, 1)
         if share.sum() > 1:
@@ -132,7 +139,7 @@ class NetworkEnv:
                 lo = float(np.clip(b.get("min", bw_min[self.idx[k][0]]), 0, self.B))
                 hi = float(np.clip(b.get("max", bw_max[self.idx[k][0]]), lo, self.B))
                 bw_min[self.idx[k]], bw_max[self.idx[k]] = lo, hi
-        return dict(admit=admit, compute_share=share, weights=w, mode=mode,
+        return dict(admit=admit, admit_frac=frac, compute_share=share, weights=w, mode=mode,
                     bw_min=bw_min, bw_max=bw_max)
 
     def _reconfig(self, act):
@@ -149,6 +156,7 @@ class NetworkEnv:
         self._apply_events()
         act = self._sanitize(action)
         reconfig = self._reconfig(act)
+        self.Q[~act["admit"]] = 0.0                                   # rejected users' queues are dropped
         n_adm = np.array([max(act["admit"][i].sum(), 1) for i in self.idx])
         f_ghz = np.maximum(act["compute_share"] * self.edge_ghz / n_adm, 1e-6)[self.cls]
         proc_ms = np.minimum(self.cycles / f_ghz, 1e6)               # Mcycles / GHz = ms
@@ -203,7 +211,8 @@ class NetworkEnv:
                 bw_per_active_user_mhz=float(bw_sum[k] / bw_n[k]) if bw_n[k] > 0 else 0.0,
                 energy_tx_j=float(e_tx[k]), cqi_mean=float(cqi_acc[k] / self.slots),
                 proc_ms=float(proc_ms[self.idx[k][0]]), d_max_ms=float(self.d_max[k]),
-                n_admitted=int(act["admit"][self.idx[k]].sum()))
+                n_admitted=int(act["admit"][self.idx[k]].sum()),
+                n_users=len(self.idx[k]))
         metrics = dict(epoch=self.epoch, per_class=per_class, energy_cpu_j=float(e_cpu),
                        energy_total_j=float(e_cpu + e_tx.sum()), reconfig_cost=reconfig,
                        total_throughput_mbps=float(served.sum() / T))
