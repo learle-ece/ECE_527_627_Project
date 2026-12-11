@@ -1,6 +1,6 @@
 # All parameters of the simulation. Values marked (paper) follow Tong et al. 2026;
 # everything else is a modelling assumption of this project -- change and document it.
-seed: 1000
+seed: 0
 slot_ms: 1.0              # fast timescale: one slot
 slots_per_epoch: 100      # slow timescale: one epoch = 100 slots = 100 ms
 epochs: 60                # epochs per run
@@ -66,6 +66,14 @@ scenarios:
       - {epoch: 40, type: cqi_shift, cls: urllc, delta: 0}
       - {epoch: 40, type: cqi_shift, cls: embb,  delta: 0}
 
+# Written-intent scenario: a plain-text operator instruction arrives at epoch 20 and is withdrawn at epoch 40.
+# The text is shown to the LLM only. DRL/rule/static cannot read it. intent_check defines the (hidden) success test.
+  intent_energy:
+    events:
+      - {epoch: 20, type: intent, text: "Energy-saving period: the operator wants edge energy use cut by at least 30% compared with normal operation. Keep all service targets (URLLC violations at or below 1%, eMBB violations at or below 10%)."}
+      - {epoch: 40, type: intent, text: "Energy-saving period is over. Resume normal operation."}
+    intent_check: {energy_max_frac: 0.7, urllc_max_viol: 0.01, embb_max_viol: 0.10}
+
 # Utility used to train DRL and to score ALL controllers (assumed weights; report them).
 rule_admission: true      # price_rule baseline also uses admission control
 
@@ -103,8 +111,17 @@ ollama:
   use_memory: true        # set false for the memory ablation
   memory_size: 6
   cache_path: results/llm_cache_ollama.jsonl
+  lessons:                     # cross-episode memory (run_sequence.py switches it per condition)
+    enabled: false
+    path: results/lessons.jsonl
+    k: 2                       # lessons shown per epoch
+    max_dist: 0.6              # retrieval radius on the situation signature
+    merge_dist: 0.3            # similar lessons are merged
+    min_epochs: 3              # lessons v2: trouble shorter than this is noise; outcomes are ranked by estimated reward
   safety_admission: true       # guard: never reject a healthy class; re-admit after N healthy epochs
   safety_healthy_epochs: 3
+  min_admit: 0.5               # guard: eMBB/mMTC admit_frac is never below this (design parameter, not tuned)
+  safety_compute_proactive: true   # URLLC compute floor (processing time <= 80% of target) applies every epoch, not only after violations
   safety_compute: true         # guard: after N violated epochs caused by URLLC processing time, raise urllc compute_share
   sla_hints: true         # ablation: add per-class SLA status (ok/VIOLATED) to the prompt
   knowledge_table: true   # ablation: add the compute-share -> processing-time table to the system prompt

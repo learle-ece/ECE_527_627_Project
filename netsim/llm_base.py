@@ -8,6 +8,7 @@ import hashlib, json, os, time
 import numpy as np
 from .controllers import Controller, PriceRuleController
 from .env import describe
+from .lessons import LessonStore, signature, is_bad, approx_utility
 
 
 SYSTEM = """You are a 5G/6G network slicing controller for one base station and one edge server.
@@ -17,17 +18,25 @@ each epoch and can change), maximize aggregate throughput, and limit energy and 
 cost (do not change settings without a reason).
 You choose, once per epoch:
 - weights: priority weight per class (higher = more bandwidth under contention), each in [0.1, 20].
-- compute_share: fraction of edge compute per class; non-negative, sum <= 1. URLLC processing time
+- compute_budget: fraction of the edge CPU that is powered on, in [0.2, 1.0]. Normal operation is 1.0. Edge CPU energy
+  per epoch is proportional to it (about 10 J at 1.0, 5 J at 0.5). Moving share between classes or rejecting users does
+  NOT change energy; only compute_budget does.
+- compute_share: how that budget is split between the classes (relative numbers, normalised to sum 1). The compute a class
+  really gets is compute_budget x its normalised share. URLLC processing time
   in ms = task Mcycles / allocated GHz per user, and it counts toward the URLLC delay.
 - admit_frac: fraction of users admitted per class, each in [0, 1] (order urllc, embb, mmtc). URLLC is
   always admitted (1.0). Admission control: if the edge/radio is overloaded and cannot serve everyone
   within their delay target, admit fewer eMBB/mMTC users (rejected users get no service, which is
   counted as a cost), and raise admission again when load drops. Fewer admitted users also means more
   compute per admitted user.
+  Edge CPU energy per epoch is proportional to the SUM of compute_share (about 10 J when the sum is 1.0, about
+  5 J when it is 0.5); compute that is not allocated costs no energy. Moving share between classes does not change energy.
 - mode: "price" (weighted allocation, default) or "static" (fixed slices).
 - note: one short sentence on what you learned from the history (stored in memory).
 Prefer giving URLLC more compute/weight over rejecting eMBB/mMTC users: reject only a class that is itself
 violating its delay target, and re-admit as soon as it is healthy again.
+If a line "Operator instruction" is shown, it replaces the default objective for as long as it is shown: follow
+it, but keep the URLLC violation rate at or below 1% and do not let eMBB/mMTC violate their targets.
 Use the history of past settings and outcomes. Prefer small changes unless the SLA is violated."""
 
 
@@ -58,15 +67,26 @@ class BaseLLMController(Controller):
         self.system = SYSTEM + (self._knowledge() if self.knowledge else "")
         self.safety_admission = bool(c.get("safety_admission", True))   # ablation switch: admission guard
         self.safe_n = int(c.get("safety_healthy_epochs", 3))
+        self.min_admit = float(c.get("min_admit", 0.5))               # guard: never admit fewer than this share of eMBB/mMTC users
+        self.system += (f"\nHard limit: admit_frac for embb and mmtc can never be below {self.min_admit:.2f} "
+                        f"(lower values are raised to it). Rejecting users is a last resort.")
         self.healthy = np.zeros(env.K, int)
         self.safety_compute = bool(c.get("safety_compute", True))      # ablation switch: URLLC compute floor
+        self.compute_proactive = bool(c.get("safety_compute_proactive", True))   # URLLC compute floor always on (not only after violations)
         self.u_viol = 0
         self.floor_on = False
+        lc = c.get("lessons", {}) or {}
+        self.use_lessons = bool(lc.get("enabled", False))               # ablation switch: cross-episode memory
+        self.lessons = (LessonStore(lc.get("path"), lc.get("k", 2), lc.get("max_dist", 0.6), lc.get("merge_dist", 0.3), lc.get("min_epochs", 3))
+                        if self.use_lessons else None)
+        self.traj, self.ep_lessons_used = [], 0
         self.verbose = bool(c.get("verbose", False))
         self.log_path = c.get("log_path")
         if self.log_path:
             os.makedirs(os.path.dirname(self.log_path) or ".", exist_ok=True)
             open(self.log_path, "w").close()                      # fresh log for this run
+        if self.use_lessons:
+            print(f"[{self.name}] cross-episode lessons ON: {len(self.lessons)} loaded from {lc.get('path')}")
         print(f"[{self.name}] model={self.model}  cache: {len(self.cache)} replies loaded from "
               f"{os.path.abspath(self.cache_path) if self.cache_path else 'nowhere (cache off)'}")
         self._startup_check()
@@ -105,7 +125,7 @@ class BaseLLMController(Controller):
         env, lines = self.env, ["", "Reference (processing time per task = Mcycles / (share * edge GHz / users in class)):"]
         for k, n in enumerate(env.names):
             cyc, users = float(env.cycles[env.idx[k][0]]), len(env.idx[k])
-            row = ", ".join(f"share {sh:.2f} -> {cyc / (sh * env.edge_ghz / users):.1f} ms" for sh in (0.1, 0.2, 0.33, 0.5, 0.7))
+            row = ", ".join(f"actual share {sh:.2f} -> {cyc / (sh * env.edge_ghz / users):.1f} ms" for sh in (0.1, 0.2, 0.33, 0.5, 0.7))
             lines.append(f"- {n} ({cyc:.0f} Mcycles, {users} users): {row}")
         return "\n".join(lines)
 
@@ -124,15 +144,29 @@ class BaseLLMController(Controller):
                 out.append(f"  -> urllc processing time alone ({m['proc_ms']:.1f} ms) is at/above the target "
                            f"({m['d_max_ms']:.0f} ms): bandwidth weights cannot fix this, raise the urllc compute_share "
                            f"(see the reference table). Rejecting eMBB users does not help unless it frees compute.")
+            elif k > 0 and bad and m["proc_ms"] >= 0.8 * m["d_max_ms"]:
+                out.append(f"  -> {n} processing time alone ({m['proc_ms']:.1f} ms) is at/above its target "
+                           f"({m['d_max_ms']:.0f} ms): this class needs MORE compute_share, never less (see the reference table).")
         return "\n".join(out)
 
     def _prompt(self, obs):
         cur = self.last_action or self._default_action()
         status = self._sla_status(obs) if self.sla_hints else None
-        lines = [describe(obs)] + ([status] if status else []) + [
+        lines = [describe(obs)] + ([status] if status else []) + (
+                [f"Edge CPU energy last epoch: {obs['energy_cpu_j']:.1f} J (compute_budget was "
+                 f"{float(np.sum((self.last_action or self._default_action())['compute_share'])):.2f})"]
+                if obs.get("energy_cpu_j") is not None else []) + (
+                [f"Operator instruction: {obs['intent']}"] if obs.get("intent") else []) + [
                  f"Current settings: weights={np.round(cur['weights'], 2).tolist()}, "
-                 f"compute_share={np.round(cur['compute_share'], 2).tolist()}, "
+                 f"compute_budget={float(np.sum(cur['compute_share'])):.2f}, "
+                f"compute_share={np.round(np.asarray(cur['compute_share'], float) / max(float(np.sum(cur['compute_share'])), 1e-9), 2).tolist()}, "
                  f"admit_frac={np.round(cur['admit_frac'], 2).tolist()}, mode={cur['mode']}"]
+        if self.use_lessons and obs["last"]:
+            found = self.lessons.retrieve(signature(obs["last"], self.env.names))
+            if found:
+                self.ep_lessons_used += 1
+                lines.append("Lessons from earlier episodes (similar situations; reuse what worked, avoid what did not):")
+                lines += [f"- {LessonStore.text(l)}" for l in found]
         if self.use_memory and self.memory:
             lines.append("History (oldest first):")
             lines += [f"- {m}" for m in self.memory[-self.mem_size:]]
@@ -153,6 +187,9 @@ class BaseLLMController(Controller):
                 return None
             if not (np.isfinite(w).all() and np.isfinite(s).all()):
                 return None
+            budget = float(d.get("compute_budget", 1.0))
+            if not np.isfinite(budget) or s.sum() <= 0:
+                return None
             mode = d.get("mode", "price")
             if mode not in ("price", "static"):
                 return None
@@ -163,9 +200,9 @@ class BaseLLMController(Controller):
             return None
         a = np.clip(a, 0.0, 1.0); a[0] = 1.0           # URLLC is never rejected
         w = np.clip(w, 0.1, 20.0)                      # safety layer (guardrails)
-        s = np.clip(s, 0.05, 1.0)                      # never starve a class completely
-        if s.sum() > 1:
-            s = s / s.sum()
+        budget = float(np.clip(budget, 0.2, 1.0))
+        s = np.clip(s / s.sum(), 0.05, 1.0)            # relative split, never starve a class completely
+        s = s / s.sum() * budget                       # absolute share of the edge CPU actually allocated
         return dict(mode=mode, weights=w, compute_share=s, admit_frac=a, note=str(d.get("note", ""))[:200])
 
     # ---------------------------------------------------------- safety guard
@@ -187,9 +224,12 @@ class BaseLLMController(Controller):
                 new[k] = prev[k]
             if self.healthy[k] >= self.safe_n and new[k] < 1.0:
                 new[k] = min(1.0, max(new[k], prev[k] + 0.2))
+        if self.safety_admission and self.min_admit > 0:             # floor on rejection (violation rates are vacuous at 0 admitted)
+            floor = np.array([1.0] + [self.min_admit] * (self.env.K - 1))
+            new = np.maximum(new, floor)
         notes = []
         if not np.allclose(new, req):
-            notes.append("guard kept embb/mmtc admission because that class is healthy")
+            notes.append("guard changed embb/mmtc admission (healthy class kept, or minimum admission applied)")
         share = np.asarray(action["compute_share"], float).copy()
         # compute floor: once URLLC has been violated N epochs in a row because of its processing time, keep a
         # minimum URLLC compute share (recomputed from the CURRENT delay target, so it relaxes when the target does)
@@ -197,19 +237,49 @@ class BaseLLMController(Controller):
         self.u_viol = self.u_viol + 1 if u["violation_rate"] > 0.01 else 0
         if self.safety_compute and self.u_viol >= self.safe_n and u["proc_ms"] >= 0.8 * u["d_max_ms"]:
             self.floor_on = True
-        if self.safety_compute and self.floor_on:
-            need = min(float(self.env.cycles[self.env.idx[0][0]]) * len(self.env.idx[0])
-                       / (0.8 * u["d_max_ms"] * self.env.edge_ghz), 0.8)
-            if share[0] < need - 1e-9:
-                rest = share[1:].sum()
-                share[0] = need
-                share[1:] = share[1:] * (1 - need) / rest if rest > 0 else (1 - need) / (self.env.K - 1)
-                notes.append(f"guard raised urllc compute_share to {need:.2f} (processing time exceeded target)")
+        if self.safety_compute and (self.floor_on or self.compute_proactive):
+            # Processing-time floor for EVERY class: a class never gets less compute than the share at which its processing
+            # time alone is 80% of its CURRENT delay target (admitted users only). The raise is paid for by classes that have
+            # slack above their own floor; the total (energy) is kept unless the floors themselves need more.
+            K, env = self.env.K, self.env
+            d_now = obs.get("d_max_ms") or [last[n]["d_max_ms"] for n in env.names]
+            floors = np.zeros(K)
+            for k in range(K):
+                n_k = len(env.idx[k]) if k == 0 else max(1, int(np.ceil(len(env.idx[k]) * float(new[k]) - 1e-9)))
+                floors[k] = min(float(env.cycles[env.idx[k][0]]) * n_k / (0.8 * float(d_now[k]) * env.edge_ghz), 0.8)
+            floors = np.maximum(floors, 0.05)
+            low = share < floors - 1e-9
+            if low.any():
+                total = max(share.sum(), floors.sum())
+                share = np.where(low, floors, share)
+                excess = share.sum() - total
+                slack = np.where(~low, share - floors, 0.0)
+                if excess > 1e-12 and slack.sum() > 0:
+                    share = share - slack * min(1.0, excess / slack.sum())
+                notes.append("guard raised compute_share of " + ", ".join(env.names[k] for k in np.where(low)[0])
+                             + " to its processing-time minimum")
         if notes:
             self.stats["overrides"] += 1
             action = dict(action, admit_frac=new, compute_share=share,
                           note=(action.get("note", "") + " [" + "; ".join(notes) + "]")[:300])
         return action
+
+    # ------------------------------------------------- episodes (cross-episode memory)
+    def new_episode(self, env):
+        """Start a new episode with the same controller: per-episode state is reset (short-term history,
+        guard counters); only the lesson store carries over."""
+        self.env = env
+        self.fallback = PriceRuleController(env)
+        self.memory, self.pending, self.last_action = [], None, None
+        self.healthy = np.zeros(env.K, int)
+        self.u_viol, self.floor_on = 0, False
+        self.traj, self.ep_lessons_used = [], 0
+
+    def end_episode(self):
+        """Turn this episode's trajectory into lessons. Returns the number of lessons written."""
+        if not self.use_lessons:
+            return 0
+        return self.lessons.extract(self.traj, self.env.names)
 
     # ------------------------------------------------------------- main loop
     def _reflect(self, obs):
@@ -220,7 +290,7 @@ class BaseLLMController(Controller):
         self.memory.append(f"epoch {self.pending['epoch']}: set weights={self.pending['w']} "
                            f"compute={self.pending['s']} admit={self.pending['a']} -> urllc viol={u['violation_rate']:.3f} "
                            f"(target {u['d_max_ms']:.0f} ms, proc {u['proc_ms']:.1f} ms), "
-                           f"embb served_ratio={e['served_ratio']:.2f} embb viol={e['violation_rate']:.2f}; note: {self.pending['note']}")
+                           f"embb admitted={e['n_admitted']}/{e['n_users']} served_ratio={e['served_ratio']:.2f} embb viol={e['violation_rate']:.2f} (of admitted users); note: {self.pending['note']}")
 
     def act(self, obs):
         self._reflect(obs)
@@ -269,6 +339,17 @@ class BaseLLMController(Controller):
             action.setdefault("note", "fallback")
             source = "fallback"
         action = self._guard_admission(action, obs)
+        if obs["last"]:                                                   # trajectory for lesson extraction
+            if self.traj:                                                 # outcome of the previous action
+                u, e = obs["last"][self.env.names[0]], obs["last"][self.env.names[1]]
+                self.traj[-1]["result"] = dict(u=float(u["violation_rate"]), e=float(e["violation_rate"]),
+                                               adm=float(e["n_admitted"]) / max(float(e["n_users"]), 1.0),
+                                               util=approx_utility(obs["last"], self.env.names, obs.get("energy_cpu_j"), self.env.cfg))
+            self.traj.append(dict(epoch=obs["epoch"], sig=signature(obs["last"], self.env.names),
+                                  bad=is_bad(obs["last"], self.env.names),
+                                  action=dict(weights=np.round(np.asarray(action["weights"], float), 2).tolist(),
+                                              compute_share=np.round(np.asarray(action["compute_share"], float), 2).tolist(),
+                                              admit_frac=np.round(np.asarray(action.get("admit_frac", np.ones(self.env.K)), float), 2).tolist())))
         self.pending = dict(epoch=obs["epoch"], w=np.round(action["weights"], 2).tolist(),
                             s=np.round(action["compute_share"], 2).tolist(),
                             a=np.round(action.get("admit_frac", np.ones(self.env.K)), 2).tolist(),

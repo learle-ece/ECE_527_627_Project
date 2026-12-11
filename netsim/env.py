@@ -42,6 +42,7 @@ class NetworkEnv:
         self.d_max = np.array([c["d_max_ms"] for c in self.ccfg], float)
         self.on = self.rng.random(self.N) < 0.5                    # eMBB on/off state
         self.phase = self.rng.integers(0, 10_000, self.N)          # mMTC phase
+        self.intent = None                                         # written operator instruction (text) or None
         self.t = 0
         self.prev = None
         self.last_obs = None
@@ -50,6 +51,9 @@ class NetworkEnv:
     def _apply_events(self):
         for ev in self.events:
             if ev["epoch"] != self.epoch:
+                continue
+            if ev["type"] == "intent":                      # text instruction; no numeric effect on the dynamics
+                self.intent = ev.get("text") or None
                 continue
             k = self.names.index(ev["cls"])
             if ev["type"] == "traffic_scale":
@@ -225,9 +229,10 @@ class NetworkEnv:
         """What a controller sees at the start of an epoch (also the future LLM prompt input)."""
         obs = dict(epoch=self.epoch, classes=self.names, n_users=self.N,
                    d_max_ms=self.d_max.tolist(), bandwidth_mhz=self.B,
-                   edge_ghz=self.edge_ghz, last=None)
+                   edge_ghz=self.edge_ghz, last=None, intent=self.intent)
         if metrics is not None:
             obs["last"] = metrics["per_class"]
+            obs["energy_cpu_j"] = metrics["energy_cpu_j"]
         return obs
 
 

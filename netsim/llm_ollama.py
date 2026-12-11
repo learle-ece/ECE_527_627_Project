@@ -89,10 +89,10 @@ class OllamaController(BaseLLMController):
         K = self.env.K
         arr = {"type": "array", "items": {"type": "number"}, "minItems": K, "maxItems": K}
         return {"type": "object",
-                "properties": {"weights": arr, "compute_share": arr, "admit_frac": arr,
+                "properties": {"weights": arr, "compute_budget": {"type": "number"}, "compute_share": arr, "admit_frac": arr,
                                "mode": {"type": "string", "enum": ["price", "static"]},
                                "note": {"type": "string"}},
-                "required": ["weights", "compute_share", "admit_frac", "mode", "note"]}
+                "required": ["weights", "compute_budget", "compute_share", "admit_frac", "mode", "note"]}
 
     def _key(self, prompt):
         return super()._key(f"think={self.think}|{prompt}")

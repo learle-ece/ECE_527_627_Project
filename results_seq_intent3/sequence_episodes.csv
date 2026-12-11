@@ -1,0 +1,11 @@
+controller,episode,scenario,seed,urllc_recover_epochs,embb_readmit_epochs_after_last_event,urllc_violated_epochs_after_event,embb_violation_mean_after_event,embb_throughput_mbps_after_event,embb_users_ok_frac_after_event,embb_admitted_min,embb_admitted_mean_after_event,utility_mean,decision_ms_mean,intent_energy_saving_pct,intent_ok_epochs,intent_first_ok_epoch,energy_back_to_normal_epochs,overrides,llm_calls,lessons_used_epochs,lessons_written,lessons_in_store
+drl_ppo_all,0,intent_energy,1004,0,0,0,0.0,387.1,1.0,8,8.0,0.795,0.31,1.0,0/20,,0,,,,,
+drl_ppo_all,1,intent_energy,1005,0,0,0,0.0,457.4,1.0,8,8.0,0.794,0.31,-0.2,0/20,,0,,,,,
+drl_ppo_baseline,0,intent_energy,1004,0,0,0,0.0,387.1,1.0,8,8.0,0.795,0.34,1.0,0/20,,0,,,,,
+drl_ppo_baseline,1,intent_energy,1005,0,0,0,0.0,457.4,1.0,8,8.0,0.795,0.31,-0.2,0/20,,0,,,,,
+ollama_no_lessons,0,intent_energy,1004,0,0,0,0.0,387.1,1.0,8,8.0,0.825,4443.18,44.5,18/20,2,1,0,60,0,0,0
+ollama_no_lessons,1,intent_energy,1005,0,0,0,0.0,457.4,1.0,8,8.0,0.826,4372.15,45.2,18/20,2,1,0,59,0,0,0
+price_rule,0,intent_energy,1004,0,0,0,0.0,387.1,1.0,8,8.0,0.795,0.01,1.0,0/20,,0,,,,,
+price_rule,1,intent_energy,1005,0,0,0,0.0,457.4,1.0,8,8.0,0.795,0.01,-0.2,0/20,,0,,,,,
+static,0,intent_energy,1004,0,0,0,0.0,387.1,1.0,8,8.0,0.795,0.01,1.7,0/20,,0,,,,,
+static,1,intent_energy,1005,0,0,0,0.0,457.4,1.0,8,8.0,0.793,0.01,-0.3,0/20,,0,,,,,
