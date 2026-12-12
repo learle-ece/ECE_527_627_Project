@@ -86,12 +86,12 @@ class OllamaController(BaseLLMController):
             print(f"[ollama] WARNING: {e}")
 
     def _schema(self):
-        K = self.env.K
-        arr = {"type": "array", "items": {"type": "number"}, "minItems": K, "maxItems": K}
+        names = self.env.names
+        obj = {"type": "object", "properties": {n: {"type": "number"} for n in names}, "required": names}
         return {"type": "object",
-                "properties": {"weights": arr, "compute_budget": {"type": "number"}, "compute_share": arr, "admit_frac": arr,
-                               "mode": {"type": "string", "enum": ["price", "static"]},
-                               "note": {"type": "string"}},
+                "properties": {"weights": obj, "compute_budget": {"type": "number"}, "compute_share": obj,
+                            "admit_frac": obj, "mode": {"type": "string", "enum": ["price", "static"]},
+                            "note": {"type": "string"}},
                 "required": ["weights", "compute_budget", "compute_share", "admit_frac", "mode", "note"]}
 
     def _key(self, prompt):
@@ -113,4 +113,16 @@ class OllamaController(BaseLLMController):
 
     def _validate(self, text):
         # models sometimes wrap JSON in prose / <think> blocks even with a schema: extract before checking
-        return super()._validate(extract_json(text) or "")
+        raw = extract_json(text)
+        if raw is None:
+            return None
+        try:
+            d = json.loads(raw)
+            for key in ("weights", "compute_share", "admit_frac"):
+                        if isinstance(d.get(key), dict):
+                            d[key] = [d[key][n] for n in self.env.names]
+        except Exception:  # missing slice name, bad JSON, etc.
+            return None
+        return super()._validate(json.dumps(d))
+
+

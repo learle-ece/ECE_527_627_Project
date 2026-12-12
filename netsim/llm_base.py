@@ -16,7 +16,8 @@ Three service classes, in this order: urllc, embb, mmtc.
 Operator intent: keep the URLLC delay-violation rate at or below 1% (delay target d_max is given
 each epoch and can change), maximize aggregate throughput, and limit energy and reconfiguration
 cost (do not change settings without a reason).
-You choose, once per epoch:
+You choose, once per epoch. Give weights, compute_share and admit_frac as JSON objects keyed by class name,
+e.g. {"urllc": 3.0, "embb": 1.0, "mmtc": 0.5} (never as lists):
 - weights: priority weight per class (higher = more bandwidth under contention), each in [0.1, 20].
 - compute_budget: fraction of the edge CPU that is powered on, in [0.2, 1.0]. Normal operation is 1.0. Edge CPU energy
   per epoch is proportional to it (about 10 J at 1.0, 5 J at 0.5). Moving share between classes or rejecting users does
@@ -24,13 +25,11 @@ You choose, once per epoch:
 - compute_share: how that budget is split between the classes (relative numbers, normalised to sum 1). The compute a class
   really gets is compute_budget x its normalised share. URLLC processing time
   in ms = task Mcycles / allocated GHz per user, and it counts toward the URLLC delay.
-- admit_frac: fraction of users admitted per class, each in [0, 1] (order urllc, embb, mmtc). URLLC is
-  always admitted (1.0). Admission control: if the edge/radio is overloaded and cannot serve everyone
-  within their delay target, admit fewer eMBB/mMTC users (rejected users get no service, which is
-  counted as a cost), and raise admission again when load drops. Fewer admitted users also means more
-  compute per admitted user.
-  Edge CPU energy per epoch is proportional to the SUM of compute_share (about 10 J when the sum is 1.0, about
-  5 J when it is 0.5); compute that is not allocated costs no energy. Moving share between classes does not change energy.
+- admit_frac: fraction of users admitted per class, each in [0, 1]. URLLC is
+  always admitted (1.0). Rejected users get no service: their traffic counts as NOT served and there is an
+  extra rejection penalty, so a rejected user usually costs more than an admitted user whose delay target is
+  sometimes missed. Keep everyone admitted unless a class's violations are severe and persistent AND rejecting
+  clearly helps; raise admission again as soon as possible.
 - mode: "price" (weighted allocation, default) or "static" (fixed slices).
 - note: one short sentence on what you learned from the history (stored in memory).
 Prefer giving URLLC more compute/weight over rejecting eMBB/mMTC users: reject only a class that is itself
@@ -147,6 +146,11 @@ class BaseLLMController(Controller):
             elif k > 0 and bad and m["proc_ms"] >= 0.8 * m["d_max_ms"]:
                 out.append(f"  -> {n} processing time alone ({m['proc_ms']:.1f} ms) is at/above its target "
                            f"({m['d_max_ms']:.0f} ms): this class needs MORE compute_share, never less (see the reference table).")
+            elif k > 0 and bad and m["proc_ms"] < 0.5 * m["d_max_ms"]:
+                out.append(f"  -> {n} processing time ({m['proc_ms']:.1f} ms) is far below its target, so the violation comes from "
+                           f"radio bandwidth and queueing (backlog {m['backlog_mbit']:.1f} Mbit): more compute_share will NOT help. "
+                           f"A higher {n} weight gives it more bandwidth. Rejected users' traffic counts as not served, so "
+                           f"rejecting users usually costs more throughput than the violations it avoids.")
         return "\n".join(out)
 
     def _prompt(self, obs):
@@ -157,10 +161,10 @@ class BaseLLMController(Controller):
                  f"{float(np.sum((self.last_action or self._default_action())['compute_share'])):.2f})"]
                 if obs.get("energy_cpu_j") is not None else []) + (
                 [f"Operator instruction: {obs['intent']}"] if obs.get("intent") else []) + [
-                 f"Current settings: weights={np.round(cur['weights'], 2).tolist()}, "
+                 f"Current settings: weights={json.dumps(self._named(cur['weights']))}, "
                  f"compute_budget={float(np.sum(cur['compute_share'])):.2f}, "
-                f"compute_share={np.round(np.asarray(cur['compute_share'], float) / max(float(np.sum(cur['compute_share'])), 1e-9), 2).tolist()}, "
-                 f"admit_frac={np.round(cur['admit_frac'], 2).tolist()}, mode={cur['mode']}"]
+                 f"compute_share={json.dumps(self._named(np.asarray(cur['compute_share'], float) / max(float(np.sum(cur['compute_share'])), 1e-9)))}, "
+                 f"admit_frac={json.dumps(self._named(cur['admit_frac']))}, mode={cur['mode']}"]
         if self.use_lessons and obs["last"]:
             found = self.lessons.retrieve(signature(obs["last"], self.env.names))
             if found:
@@ -172,6 +176,12 @@ class BaseLLMController(Controller):
             lines += [f"- {m}" for m in self.memory[-self.mem_size:]]
         lines.append("Choose the settings for the next epoch.")
         return "\n".join(lines)
+
+
+
+
+    def _named(self, arr):
+        return {n: round(float(v), 2) for n, v in zip(self.env.names, arr)}
 
     def _default_action(self):
         return dict(mode="price", weights=self.env.default_weights.copy(),
@@ -287,8 +297,8 @@ class BaseLLMController(Controller):
         if self.pending is None or not obs["last"]:
             return
         u = obs["last"][self.env.names[0]]; e = obs["last"][self.env.names[1]]
-        self.memory.append(f"epoch {self.pending['epoch']}: set weights={self.pending['w']} "
-                           f"compute={self.pending['s']} admit={self.pending['a']} -> urllc viol={u['violation_rate']:.3f} "
+        self.memory.append(f"epoch {self.pending['epoch']}: set weights={json.dumps(self._named(self.pending['w']))} "
+                           f"compute={json.dumps(self._named(self.pending['s']))} admit={json.dumps(self._named(self.pending['a']))} -> urllc viol={u['violation_rate']:.3f} "
                            f"(target {u['d_max_ms']:.0f} ms, proc {u['proc_ms']:.1f} ms), "
                            f"embb admitted={e['n_admitted']}/{e['n_users']} served_ratio={e['served_ratio']:.2f} embb viol={e['violation_rate']:.2f} (of admitted users); note: {self.pending['note']}")
 

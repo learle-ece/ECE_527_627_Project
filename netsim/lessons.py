@@ -192,7 +192,8 @@ class LessonStore:
     def text(l):
         i = l["info"]
         sit = f"urllc target {i['d_max_ms']:.0f} ms, embb offered about {i['embb_offered_mbps']} Mbps"
-        act = f"weights={l['weights']}, compute_share={l['compute_share']}, admit_frac={l['admit_frac']}"
+        nm = lambda v: json.dumps(dict(zip(("urllc", "embb", "mmtc"), v)))
+        act = f"weights={nm(l['weights'])}, compute_share={nm(l['compute_share'])}, admit_frac={nm(l['admit_frac'])}"
         if l["kind"] == "resolved":
             return (f"Situation: {sit}. What worked (violations ended after {l['epochs']} violated epoch(s), "
                     f"seen {l['count']}x): {act}.")

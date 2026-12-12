@@ -1,0 +1,1 @@
+{"sig": [1.0, 0.84, 1.44, 0.68, 0.59, 0.0, 1.0], "count": 1, "info": {"d_max_ms": 10.0, "embb_offered_mbps": 718, "urllc_violated": false, "embb_overloaded": true}, "kind": "resolved", "epochs": 7, "weights": [3.0, 1.0, 0.5], "compute_share": [0.33, 0.33, 0.33], "admit_frac": [1.0, 0.5, 1.0]}

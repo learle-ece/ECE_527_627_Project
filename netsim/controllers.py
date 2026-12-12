@@ -84,3 +84,12 @@ class DRLController(Controller):
         a, _ = self.model.predict(o, deterministic=True)
         self.prev = np.asarray(a, np.float32)
         return self._va(a, self.env)
+
+class CornerController(Controller):
+    """Fixed policy equal to what both PPO models converged to."""
+    name = "corner"
+
+    def act(self, obs):
+        return dict(mode="price", weights=self.env.default_weights.copy(),
+                    compute_share=np.array([1.05, 1.05, 0.05]) / 2.15,
+                    admit_frac=np.ones(self.env.K))

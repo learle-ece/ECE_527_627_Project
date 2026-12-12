@@ -9,10 +9,10 @@ import yaml
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from netsim import NetworkEnv, StaticController, PriceRuleController, DRLController, OllamaController
+from netsim import NetworkEnv, StaticController, PriceRuleController, DRLController, OllamaController, CornerController
 from netsim.reward import utility
 
-CONTROLLERS = {"static": StaticController, "price_rule": PriceRuleController, "ollama": OllamaController}
+CONTROLLERS = {"static": StaticController, "price_rule": PriceRuleController, "ollama": OllamaController, "corner": CornerController}
 CLS_COLOR = {"urllc": "tab:red", "embb": "tab:blue", "mmtc": "tab:green"}
 STYLES = ["-", "--", ":", "-."]
 
