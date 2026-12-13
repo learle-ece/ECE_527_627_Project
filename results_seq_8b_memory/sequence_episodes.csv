@@ -1,0 +1,13 @@
+controller,episode,scenario,seed,urllc_recover_epochs,embb_readmit_epochs_after_last_event,urllc_violated_epochs_after_event,embb_violation_mean_after_event,embb_throughput_mbps_after_event,embb_users_ok_frac_after_event,embb_admitted_min,embb_admitted_mean_after_event,utility_mean,decision_ms_mean,overrides,llm_calls,lessons_used_epochs,lessons_written,lessons_in_store
+ollama_lessons,0,surge,1091,0,0,0,0.273,582.3,0.727,8,8.0,0.646,0.8,0,0,0,0,0
+ollama_lessons,1,surge,1093,0,0,0,0.461,710.6,0.539,8,8.0,0.612,0.9,0,0,0,0,0
+ollama_lessons,2,surge,1095,0,0,0,0.242,529.6,0.758,8,8.0,0.755,0.66,0,0,0,0,0
+ollama_lessons,3,surge,1097,0,0,0,0.418,618.1,0.582,8,8.0,0.622,0.65,0,0,0,0,0
+ollama_no_lessons,0,surge,1091,0,0,0,0.273,582.3,0.727,8,8.0,0.646,0.67,0,0,0,0,0
+ollama_no_lessons,1,surge,1093,0,0,0,0.461,710.6,0.539,8,8.0,0.612,0.62,0,0,0,0,0
+ollama_no_lessons,2,surge,1095,0,0,0,0.242,529.6,0.758,8,8.0,0.755,0.61,0,0,0,0,0
+ollama_no_lessons,3,surge,1097,0,0,0,0.418,618.1,0.582,8,8.0,0.622,0.61,0,0,0,0,0
+static,0,surge,1091,0,0,0,0.454,582.3,0.546,8,8.0,0.554,0.01,,,,,
+static,1,surge,1093,0,0,0,0.755,661.4,0.245,8,8.0,0.452,0.01,,,,,
+static,2,surge,1095,0,0,0,0.395,529.6,0.605,8,8.0,0.901,0.01,,,,,
+static,3,surge,1097,0,0,0,0.555,616.3,0.445,8,8.0,0.646,0.01,,,,,

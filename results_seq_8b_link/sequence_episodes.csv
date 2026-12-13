@@ -1,0 +1,13 @@
+controller,episode,scenario,seed,urllc_recover_epochs,embb_readmit_epochs_after_last_event,urllc_violated_epochs_after_event,embb_violation_mean_after_event,embb_throughput_mbps_after_event,embb_users_ok_frac_after_event,embb_admitted_min,embb_admitted_mean_after_event,utility_mean,decision_ms_mean,overrides,llm_calls,lessons_used_epochs,lessons_written,lessons_in_store
+corner,0,link_degradation,1101,0,0,0,0.0,337.8,1.0,8,8.0,0.796,0.01,,,,,
+corner,1,link_degradation,1103,0,0,0,0.0,387.0,1.0,8,8.0,0.797,0.01,,,,,
+drl_ppo_all,0,link_degradation,1101,0,0,0,0.0,337.8,1.0,8,8.0,0.795,0.32,,,,,
+drl_ppo_all,1,link_degradation,1103,0,0,0,0.0,387.0,1.0,8,8.0,0.796,0.32,,,,,
+drl_ppo_baseline,0,link_degradation,1101,0,0,0,0.0,337.8,1.0,8,8.0,0.795,0.36,,,,,
+drl_ppo_baseline,1,link_degradation,1103,0,0,0,0.0,387.0,1.0,8,8.0,0.797,0.36,,,,,
+ollama_no_lessons,0,link_degradation,1101,0,0,0,0.0,337.8,1.0,8,8.0,0.796,5266.82,0,59,0,0,0
+ollama_no_lessons,1,link_degradation,1103,0,0,0,0.0,387.0,1.0,8,8.0,0.797,5272.7,0,59,0,0,0
+price_rule,0,link_degradation,1101,0,0,0,0.0,337.8,1.0,8,8.0,0.795,0.01,,,,,
+price_rule,1,link_degradation,1103,0,0,0,0.0,384.1,0.997,7,7.97,0.791,0.01,,,,,
+static,0,link_degradation,1101,0,0,0,0.063,337.8,0.937,8,8.0,0.766,0.01,,,,,
+static,1,link_degradation,1103,0,0,0,0.166,387.0,0.834,8,8.0,0.714,0.01,,,,,
