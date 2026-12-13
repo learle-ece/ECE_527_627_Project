@@ -79,7 +79,6 @@ class BaseLLMController(Controller):
         self.lessons = (LessonStore(lc.get("path"), lc.get("k", 2), lc.get("max_dist", 0.6), lc.get("merge_dist", 0.3), lc.get("min_epochs", 3))
                         if self.use_lessons else None)
         self.traj, self.ep_lessons_used = [], 0
-        self._e_normal = []                      # total energy per epoch before any operator instruction
         self.verbose = bool(c.get("verbose", False))
         self.log_path = c.get("log_path")
         if self.log_path:
@@ -158,7 +157,8 @@ class BaseLLMController(Controller):
         cur = self.last_action or self._default_action()
         status = self._sla_status(obs) if self.sla_hints else None
         lines = [describe(obs)] + ([status] if status else []) + (
-                [self._energy_line(obs)]
+                [f"Edge CPU energy last epoch: {obs['energy_cpu_j']:.1f} J (compute_budget was "
+                 f"{float(np.sum((self.last_action or self._default_action())['compute_share'])):.2f})"]
                 if obs.get("energy_cpu_j") is not None else []) + (
                 [f"Operator instruction: {obs['intent']}"] if obs.get("intent") else []) + [
                  f"Current settings: weights={json.dumps(self._named(cur['weights']))}, "
@@ -183,19 +183,6 @@ class BaseLLMController(Controller):
     def _named(self, arr):
         return {n: round(float(v), 2) for n, v in zip(self.env.names, arr)}
 
-    def _energy_line(self, obs):
-        """Total energy (edge CPU + radio) and its share of normal operation: the same quantity the intent check uses."""
-        cpu = float(obs["energy_cpu_j"])
-        tot = cpu + sum(float(m.get("energy_tx_j", 0.0)) for m in obs["last"].values())
-        if not obs.get("intent"):
-            self._e_normal.append(tot)
-        budget = float(np.sum((self.last_action or self._default_action())["compute_share"]))
-        line = (f"Total energy last epoch: {tot:.2f} J (edge CPU {cpu:.2f} J at compute_budget {budget:.2f}, "
-                f"radio {tot - cpu:.2f} J)")
-        if self._e_normal:
-            line += f" = {100 * tot / np.mean(self._e_normal):.0f}% of normal operation"
-        return line
-    
     def _default_action(self):
         return dict(mode="price", weights=self.env.default_weights.copy(),
                     compute_share=np.ones(self.env.K) / self.env.K, admit_frac=np.ones(self.env.K))
@@ -297,7 +284,6 @@ class BaseLLMController(Controller):
         self.healthy = np.zeros(env.K, int)
         self.u_viol, self.floor_on = 0, False
         self.traj, self.ep_lessons_used = [], 0
-        self._e_normal = []
 
     def end_episode(self):
         """Turn this episode's trajectory into lessons. Returns the number of lessons written."""
