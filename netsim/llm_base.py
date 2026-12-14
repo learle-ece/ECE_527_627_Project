@@ -1,4 +1,5 @@
-"""Shared logic for LLM-driven slow-timescale controllers (memory + reflection + safety layer + cache).
+"""
+Shared logic for LLM-driven slow-timescale controllers (memory + reflection + safety layer + cache).
 
 Subclasses only implement _call_model(prompt) -> reply text (see llm_ollama.py).
 The LLM only sets slow-timescale parameters (class weights, compute shares, admission fractions, allocation mode).
@@ -50,7 +51,7 @@ class BaseLLMController(Controller):
         self.temperature = c.get("temperature", 0.0)
         self.seed = c.get("seed", None)
         self.call_every = int(c.get("call_every_n_epochs", 1))
-        self.min_interval = float(c.get("min_interval_s", 0.0))     # stay under free-tier RPM
+        self.min_interval = float(c.get("min_interval_s", 0.0))     # minimum time between model calls
         self.max_retries = int(c.get("max_retries", 3))
         self.use_memory = bool(c.get("use_memory", True))           # ablation switch
         self.mem_size = int(c.get("memory_size", 6))
@@ -70,8 +71,8 @@ class BaseLLMController(Controller):
         self.system += (f"\nHard limit: admit_frac for embb and mmtc can never be below {self.min_admit:.2f} "
                         f"(lower values are raised to it). Rejecting users is a last resort.")
         self.healthy = np.zeros(env.K, int)
-        self.safety_compute = bool(c.get("safety_compute", True))      # ablation switch: URLLC compute floor
-        self.compute_proactive = bool(c.get("safety_compute_proactive", True))   # URLLC compute floor always on (not only after violations)
+        self.safety_compute = bool(c.get("safety_compute", True))      # ablation switch: URLLC compute floor (all classes)
+        self.compute_proactive = bool(c.get("safety_compute_proactive", True))   # compute floor (all classes) always on, not only after URLLC violations
         self.u_viol = 0
         self.floor_on = False
         lc = c.get("lessons", {}) or {}
@@ -177,9 +178,6 @@ class BaseLLMController(Controller):
         lines.append("Choose the settings for the next epoch.")
         return "\n".join(lines)
 
-
-
-
     def _named(self, arr):
         return {n: round(float(v), 2) for n, v in zip(self.env.names, arr)}
 
@@ -219,7 +217,9 @@ class BaseLLMController(Controller):
     def _guard_admission(self, action, obs):
         """Admission safety rules applied on top of the LLM's answer (counted in stats['overrides']):
         1) never lower admission of a class that is healthy (no violations, everything served);
-        2) after safety_healthy_epochs healthy epochs in a row, step admission back up by 0.2."""
+        2) after safety_healthy_epochs healthy epochs in a row, step admission back up by 0.2.
+        3) raise any class's compute share to its processing-time floor.
+        """
         last = obs["last"]
         if not (self.safety_admission or self.safety_compute) or not last:
             return action
@@ -241,8 +241,8 @@ class BaseLLMController(Controller):
         if not np.allclose(new, req):
             notes.append("guard changed embb/mmtc admission (healthy class kept, or minimum admission applied)")
         share = np.asarray(action["compute_share"], float).copy()
-        # compute floor: once URLLC has been violated N epochs in a row because of its processing time, keep a
-        # minimum URLLC compute share (recomputed from the CURRENT delay target, so it relaxes when the target does)
+        # a compute floor for every class that keeps processing time at or below 80% of the current delay target; it always on (proactive)
+        # or switches on after URLLC violations caused by processing time.
         u = last[self.env.names[0]]
         self.u_viol = self.u_viol + 1 if u["violation_rate"] > 0.01 else 0
         if self.safety_compute and self.u_viol >= self.safe_n and u["proc_ms"] >= 0.8 * u["d_max_ms"]:
