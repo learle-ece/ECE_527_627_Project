@@ -27,6 +27,7 @@ pip install -r requirements.txt
 ollama pull qwen3:8b                                # and qwen3:14b for the larger model
 ```
 Ollama must be running. Run everything from the repository root.
+On Windows, use `py` instead of `python` if `python` is not found.
 
 ## Run
 Check Ollama, then (optionally) retrain the PPO models (about 8 min each; the trained models are already in `models/`):
@@ -48,7 +49,13 @@ Held-out seeds (never used for tuning):
 ```
 python run_sequence.py --sequence surge:2001 surge:2003 surge:2005 tight_sla:2007 intent_energy:2009 surge:2011 --conditions no_lessons --baselines static price_rule corner drl:models/ppo_baseline.zip drl:models/ppo_all.zip --out results_heldout_8b --no-cache --quiet
 ```
-For qwen3:14b add `--config config_14b.yaml` and a different `--out`. Use `--no-cache` after any prompt change (the cache key does not include the system message). The LLM runs take about 5 s per decision.
+
+qwen3:14b (main run with the guard ablation, then held-out seeds):
+```
+python run_sequence.py --config config_14b.yaml --sequence tight_sla:1081 tight_sla:1083 intent_energy:1085 intent_energy:1087 surge:1091 surge:1093 surge:1095 surge:1097 --conditions no_lessons lessons no_lessons_noguard --baselines static price_rule corner drl:models/ppo_baseline.zip drl:models/ppo_all.zip --out results_final --no-cache --quiet
+python run_sequence.py --config config_14b.yaml --sequence surge:2001 surge:2003 surge:2005 tight_sla:2007 intent_energy:2009 surge:2011 --conditions no_lessons --baselines static price_rule corner --out results_heldout --no-cache --quiet
+```
+Use `--no-cache` after any prompt change (the cache key does not include the system message). The LLM runs take about 4-5 s per decision.
 
 ## Reproduce the tables and figures
 ```
@@ -56,6 +63,8 @@ python make_tables_final.py results_seq_8b/sequence_episodes.csv results_seq_8b_
 python make_figures.py results_seq_8b/sequence_epochs.csv figures
 ```
 This writes the CSV tables and `fig_tight_sla.png`, `fig_surge.png` and `fig_intent.png` (the paper uses the same plots stacked into one column). The held-out figure is `sequence_summary.png` written by the held-out run.
+
+The qwen3:14b numbers in the report come from `results_final/sequence_episodes.csv` (main run and guard ablation) and `results_heldout/sequence_episodes.csv` (held-out seeds); each folder also contains the run's `sequence_epochs.png` and `sequence_summary.png`.
 
 ## Simulator model
 - **Fast timescale (1 ms slot):** bandwidth goes only to backlogged, admitted users. `price` allocation maximises the weighted sum of log bandwidth subject to the total and per-user bounds, solved by bisection on the price lambda (B_i = clip(w_k / lambda)).
