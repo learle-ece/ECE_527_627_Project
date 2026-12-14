@@ -1,4 +1,6 @@
 # Agentic LLM-based Controller for 6G Network Orchestration (ECE 527/627, Project 1, Group 13)
+**Name:** Liam Earle, Phu Nguyen <br>
+**Github:**  https://github.com/learle-ece/ECE_527_627_Project<br>
 
 A two-timescale simulator (one base station, one edge server, URLLC/eMBB/mMTC users) and five kinds of controller scored with the same reward: static slicing, a rule-based controller, a fixed "corner" policy, PPO agents, and a local LLM (qwen3:8b / qwen3:14b through Ollama).
 
