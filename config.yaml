@@ -1,5 +1,5 @@
 # All parameters of the simulation. Values marked (paper) follow Tong et al. 2026;
-# everything else is a modelling assumption of this project -- change and document it.
+# everything else is a modelling assumption of this project
 seed: 0
 slot_ms: 1.0              # fast timescale: one slot
 slots_per_epoch: 100      # slow timescale: one epoch = 100 slots = 100 ms
