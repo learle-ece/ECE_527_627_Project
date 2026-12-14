@@ -1,9 +1,12 @@
-"""Local-LLM controller using Ollama (http://localhost:11434): memory / validation / cache /
+"""
+Local-LLM controller using Ollama (http://localhost:11434): memory / validation / cache /
 fallback logic comes from llm_base.py; this file only implements the model call. No extra Python packages needed.
 
 Setup:  install Ollama, then  `ollama pull qwen3:8b`  (make sure the Ollama app/service is running).
+        For the 14B runs: `ollama pull qwen3:14b` and pass --config config_14b.yaml.
 Run:    python run_sim.py --scenario tight_sla --controllers static price_rule ollama
 Check:  python test_ollama.py      (JSON validity + latency, thinking off vs on)
+
 """
 import json, re, urllib.request, urllib.error
 import numpy as np
